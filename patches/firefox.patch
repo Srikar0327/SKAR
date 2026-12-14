@@ -1,0 +1,204 @@
+diff --git a/browser/actors/ContextMenuChild.sys.mjs b/browser/actors/ContextMenuChild.sys.mjs
+index bdb925257894..74713cb3e6eb 100644
+--- a/browser/actors/ContextMenuChild.sys.mjs
++++ b/browser/actors/ContextMenuChild.sys.mjs
+@@ -687,9 +687,10 @@ export class ContextMenuChild extends JSWindowActorChild {
+     // Set the event target first as the copy image command needs it to
+     // determine what was context-clicked on. Then, update the state of the
+     // commands on the context menu.
++    const commandTarget = this.target || aEvent.composedTarget;
+     this.docShell.docViewer
+       .QueryInterface(Ci.nsIDocumentViewerEdit)
+-      .setCommandNode(aEvent.composedTarget);
++      .setCommandNode(commandTarget);
+     aEvent.composedTarget.documentGlobal.updateCommands("contentcontextmenu");
+ 
+     let data = {
+@@ -978,13 +979,20 @@ export class ContextMenuChild extends JSWindowActorChild {
+ 
+     let videoElement;
+ 
+-    // See if the user clicked on an image. This check mirrors
+-    // nsDocumentViewer::GetInImage. Make sure to update both if this is
++    // See if the user clicked on an image or if an image is inside/wrapping the target.
++    // This check mirrors nsDocumentViewer::GetInImage. Make sure to update both if this is
+     // changed.
+-    if (
+-      context.target instanceof Ci.nsIImageLoadingContent &&
++    let imgTarget = context.target instanceof Ci.nsIImageLoadingContent &&
+       (context.target.currentRequestFinalURI || context.target.currentURI)
++        ? context.target
++        : (context.target.querySelector?.("img") || context.target.closest?.("img"));
++
++    if (
++      imgTarget instanceof Ci.nsIImageLoadingContent &&
++      (imgTarget.currentRequestFinalURI || imgTarget.currentURI)
+     ) {
++      context.target = imgTarget;
++      context.targetIdentifier = lazy.ContentDOMReference.get(imgTarget);
+       context.onImage = true;
+ 
+       context.imageInfo = {
+diff --git a/toolkit/components/downloads/DownloadUIHelper.sys.mjs b/toolkit/components/downloads/DownloadUIHelper.sys.mjs
+index 3d8f80c5a8b6..76e2a91dc79d 100644
+--- a/toolkit/components/downloads/DownloadUIHelper.sys.mjs
++++ b/toolkit/components/downloads/DownloadUIHelper.sys.mjs
+@@ -77,6 +77,39 @@ export var DownloadUIHelper = {
+     } = {}
+   ) {
+     let fileURI = Services.io.newFileURI(file);
++
++    // Thunderbird/SKAR has no Firefox browser windows (BrowserWindowTracker does not
++    // exist there), so this used to throw and the downloaded file was silently left on
++    // disk. Open it in a tab of the main mail window instead (PDFs open in the built-in
++    // viewer), or hand it to the system if that is not possible.
++    let tracker = null;
++    try {
++      tracker = lazy.BrowserWindowTracker;
++    } catch (e) {}
++    if (!tracker) {
++      try {
++        const mailWin = Services.wm.getMostRecentWindow("mail:3pane");
++        const tabmail = mailWin?.document.getElementById("tabmail");
++        if (tabmail) {
++          tabmail.openTab("contentTab", {
++            url: fileURI.spec,
++            background: false,
++            linkHandler: null,
++          });
++          mailWin.focus();
++          return;
++        }
++      } catch (e) {
++        console.error(e);
++      }
++      try {
++        file.launch();
++      } catch (e) {
++        console.error(e);
++      }
++      return;
++    }
++
+     let allowPrivate =
+       isPrivate || lazy.PrivateBrowsingUtils.permanentPrivateBrowsing;
+ 
+@@ -87,7 +120,7 @@ export var DownloadUIHelper = {
+     ) {
+       // we'll need a private window for a private download, or if we're in private-only mode
+       // but otherwise we want to open files in a non-private window
+-      browserWin = lazy.BrowserWindowTracker.getTopWindow({
++      browserWin = tracker.getTopWindow({
+         private: allowPrivate,
+       });
+     }
+diff --git a/toolkit/components/satchel/FormHandlerChild.sys.mjs b/toolkit/components/satchel/FormHandlerChild.sys.mjs
+index 79f5e81d6302..e1e18fa6024f 100644
+--- a/toolkit/components/satchel/FormHandlerChild.sys.mjs
++++ b/toolkit/components/satchel/FormHandlerChild.sys.mjs
+@@ -274,7 +274,7 @@ export class FormHandlerChild extends JSWindowActorChild {
+       if (!this.manager.isProcessRoot) {
+         // The progress listener is registered after the
+         // FormHandlerChild is created in the process root
+-        this.document.documentGlobal.windowRoot.window.windowGlobalChild.getActor(
++        this.document.documentGlobal.windowRoot?.window?.windowGlobalChild?.getActor(
+           "FormHandler"
+         );
+       }
+@@ -410,10 +410,13 @@ const observer = {
+    * @param {Window} navigatedWindow
+    */
+   notifyProcessRootOfNavigation(navigatedWindow) {
+-    const processRootWindow = navigatedWindow.windowRoot.window;
++    const processRootWindow = navigatedWindow?.windowRoot?.window;
++    if (!processRootWindow) {
++      return;
++    }
+     const formHandlerChild =
+-      processRootWindow.windowGlobalChild.getExistingActor("FormHandler");
+-    const navigatedBrowsingContext = navigatedWindow.browsingContext;
++      processRootWindow?.windowGlobalChild?.getExistingActor("FormHandler");
++    const navigatedBrowsingContext = navigatedWindow?.browsingContext;
+ 
+     formHandlerChild?.onNavigationObserved(navigatedBrowsingContext);
+   },
+diff --git a/toolkit/components/translations/actors/TranslationsParent.sys.mjs b/toolkit/components/translations/actors/TranslationsParent.sys.mjs
+index 85f45c2b2a86..5fdcabb92398 100644
+--- a/toolkit/components/translations/actors/TranslationsParent.sys.mjs
++++ b/toolkit/components/translations/actors/TranslationsParent.sys.mjs
+@@ -3423,7 +3423,8 @@ export class TranslationsParent extends JSWindowActorParent {
+ 
+     /** @type {RemoteSettingsClient} */
+     const client = lazy.RemoteSettings(
+-      lazy.TranslationsUtils.translationsModelsCollectionName
++      lazy.TranslationsUtils.translationsModelsCollectionName,
++      { bucketName: "main" }
+     );
+     TranslationsParent.#translationModelsRemoteClient = client;
+     client.on("sync", TranslationsParent.#handleTranslationsModelsSync);
+@@ -3784,7 +3785,8 @@ export class TranslationsParent extends JSWindowActorParent {
+ 
+     /** @type {RemoteSettingsClient} */
+     const client = lazy.RemoteSettings(
+-      lazy.TranslationsUtils.translationsWasmCollectionName
++      lazy.TranslationsUtils.translationsWasmCollectionName,
++      { bucketName: "main" }
+     );
+     TranslationsParent.#translationsWasmRemoteClient = client;
+     client.on("sync", TranslationsParent.#handleTranslationsWasmSync);
+diff --git a/toolkit/modules/AppConstants.sys.mjs b/toolkit/modules/AppConstants.sys.mjs
+index df764857c89c..52e8de6543fa 100644
+--- a/toolkit/modules/AppConstants.sys.mjs
++++ b/toolkit/modules/AppConstants.sys.mjs
+@@ -214,7 +214,11 @@ export var AppConstants = Object.freeze({
+ 
+   REMOTE_SETTINGS_SERVER_URLS:
+ #ifdef MOZ_THUNDERBIRD
+-    [ "https://thunderbird-settings.thunderbird.net/v1" ],
++    [
++      "https://thunderbird-settings.thunderbird.net/v1",
++      "https://firefox.settings.services.mozilla.com/v1",
++      "https://firefox.settings.services.mozilla.com/v2",
++    ],
+ #else
+     [ "https://firefox.settings.services.mozilla.com/v2" ],
+ #endif
+diff --git a/widget/windows/ToastNotification.cpp b/widget/windows/ToastNotification.cpp
+index 98f28f1ddfbd..bbad20b20f5a 100644
+--- a/widget/windows/ToastNotification.cpp
++++ b/widget/windows/ToastNotification.cpp
+@@ -163,8 +163,9 @@ bool ToastNotification::RegisterRuntimeAumid(nsAutoString& aInstallHash,
+                                              Maybe<nsAutoString>& aAumid) {
+   // Portable AUMID slightly differs from installed AUMID so we can
+   // differentiate installed to HKCU vs portable installs if necessary.
+-  nsAutoString portableAumid =
+-      u""_ns MOZ_TOAST_APP_NAME u"PortableToast-"_ns + aInstallHash;
++  // SKAR: own registration name, so Windows reads the current app name
++  // ("SKAR Mail") instead of the name it cached for the old one ("Daily").
++  nsAutoString portableAumid = u"SKARMailPortableToast-"_ns + aInstallHash;
+ 
+   nsCOMPtr<nsIFile> appdir;
+   nsresult rv = gDirServiceProvider->GetGREDir()->Clone(getter_AddRefs(appdir));
+diff --git a/widget/windows/ToastNotificationHandler.cpp b/widget/windows/ToastNotificationHandler.cpp
+index f8269ce440d9..4101baeba0f4 100644
+--- a/widget/windows/ToastNotificationHandler.cpp
++++ b/widget/windows/ToastNotificationHandler.cpp
+@@ -891,8 +891,16 @@ ToastNotificationHandler::OnActivate(
+     } else if (mClickable) {
+       // When clicking toast, focus moves to another process, but we want to set
+       // focus on Firefox process.
+-      nsCOMPtr<nsIWindowMediator> winMediator(
+-          do_GetService(NS_WINDOWMEDIATOR_CONTRACTID));
++      // SKAR: only for a click on the notification itself, or an action that
++      // opens something ("skar-open...", e.g. a reminder's Open). Other action
++      // buttons ("Mark as read", "Delete", "Remind later"...) do their work
++      // without bringing the app to the front.
++      nsCOMPtr<nsIWindowMediator> winMediator;
++      if (!actionValue || actionValue->IsEmpty() ||
++          (actionValue->Length() >= 9 &&
++           Substring(*actionValue, 0, 9).EqualsLiteral("skar-open"))) {
++        winMediator = do_GetService(NS_WINDOWMEDIATOR_CONTRACTID);
++      }
+       if (winMediator) {
+         nsCOMPtr<mozIDOMWindowProxy> navWin;
+         winMediator->GetMostRecentBrowserWindow(getter_AddRefs(navWin));

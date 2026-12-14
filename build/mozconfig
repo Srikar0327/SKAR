@@ -1,0 +1,12 @@
+# SKAR build settings. Copy this file to the root of the Firefox source checkout
+# (next to "mach") before running ./mach build.
+ac_add_options --enable-project=comm/mail
+
+# Use SKAR's branding (name, icons, installer images).
+ac_add_options --with-branding=comm/mail/branding/nightly
+
+# Don't send crash reports for SKAR builds to Mozilla's crash server.
+ac_add_options --disable-crashreporter
+
+# Optional: speeds up rebuilds if sccache is installed.
+# ac_add_options --with-ccache=sccache

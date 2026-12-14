@@ -1,0 +1,8 @@
+# Build output and local files never belong in this repository
+obj-*/
+*.log
+*.mar
+*.exe
+*.msi
+.DS_Store
+Thumbs.db
